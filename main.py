@@ -1,191 +1,317 @@
-from flask import Flask, make_response, jsonify, request
+from flask import Flask, request, jsonify
+from dotenv import load_dotenv
 import pandas as pd
 import os
 from argon2 import PasswordHasher
+import gspread
+from oauth2client.service_account import ServiceAccountCredentials
+load_dotenv()
+
+filename = os.getenv('FILENAME')
+scopes = os.getenv('SCOPES').split(',')
+
+creads = ServiceAccountCredentials.from_json_keyfile_name(
+    filename,
+    scopes 
+    )
+
+client = gspread.authorize(creads)
 
 
 app = Flask(__name__)
 
-#Empresa
 
-ARQUIVO_CSV = 'cnpj.csv'
-ARQUIVO_ANOM_CSV ='cnpj_anom.csv'
+#-------------------------------Empresa----------------
 
-if os.path.exists(ARQUIVO_CSV) and os.path.getsize(ARQUIVO_CSV) > 0 and os.path.exists(ARQUIVO_ANOM_CSV) and os.path.getsize(ARQUIVO_ANOM_CSV):
-    dfEmpresa = pd.read_csv(ARQUIVO_CSV)
-    dfEmpresaAnom = pd.read_csv(ARQUIVO_ANOM_CSV)
-else:
-    dfEmpresa = pd.DataFrame(columns=['cnpj'])
-    dfEmpresaAnom = pd.DataFrame(columns=['cnpj'])
 
 
 @app.route('/cnpj', methods=['POST'])
 def cnpj():
-    #“esta função vai usar a variável dfEmpresa que está fora da função, não criar uma local”.
-    global dfEmpresa
-    global dfEmpresaAnom
     dados = request.json
     cnpj = dados.get('cnpj')
     
     if cnpj is None:
-        return jsonify({'error' : 'CNPJ não fornecido'})
+        return jsonify(False)
     
-    resp = 'CNPJ_' + str(len(dfEmpresa)+1).zfill(4)
-    dfEmpresa.loc[len(dfEmpresa)] = [cnpj]
-    dfEmpresaAnom.loc[len(dfEmpresa)] = [resp]
+    #CNPJ
+    planilha_completa_cnpj = client.open_by_key(os.getenv('ID_CNPJ')) 
+    planilha_cnpj = planilha_completa_cnpj.get_worksheet(0)
+    dados_cnpj = planilha_cnpj.get_all_records()
+    df_cnpj = pd.DataFrame(dados_cnpj)
+    tamanho_cnpj = len(df_cnpj) + 2
 
-    # Salva o DataFrame atualizado no CSV
-    dfEmpresa.to_csv(ARQUIVO_CSV, sep=';', index=False)
-    dfEmpresaAnom.to_csv(ARQUIVO_ANOM_CSV, sep=';', index=False)
+    #CNPJ anom
+    planilha_completa_cnpj_anom = client.open_by_key(os.getenv('ID_CNPJ_ANOM'))
+    planilha_cnpj_anom = planilha_completa_cnpj_anom.get_worksheet(0)
 
+    #Registro
+    resp = 'CNPJ_' + str(tamanho_cnpj).zfill(4)
+    
+    planilha_cnpj.update_cell(row = tamanho_cnpj, col = 1, value = str(cnpj))
+    planilha_cnpj_anom.update_cell(row = tamanho_cnpj, col = 1, value = resp)
+
+    return jsonify(True)
 
 
 
 ph = PasswordHasher()
 
-ARQUIVO_Empresa_Cadastro_CSV = 'empresa_cadastro.csv'
-ARQUIVO_Empresa_Cadastro_ANOM_CSV = 'empresa_cadastro_anom.csv'
-
-if os.path.exists(ARQUIVO_Empresa_Cadastro_CSV) and os.path.getsize(ARQUIVO_Empresa_Cadastro_CSV) > 0 and os.path.exists(ARQUIVO_Empresa_Cadastro_ANOM_CSV) and os.path.getsize(ARQUIVO_Empresa_Cadastro_ANOM_CSV) > 0:
-    dfCadastro = pd.read_csv(ARQUIVO_Empresa_Cadastro_CSV)
-    dfCadastroAnom = pd.read_csv(ARQUIVO_Empresa_Cadastro_ANOM_CSV)
-else:
-    dfCadastro = pd.DataFrame(columns=['email', 'senha'])
-    dfCadastroAnom = pd.DataFrame(columns=['email', 'senha'])
 
 @app.route('/empresa/cadastro', methods=['POST'])
 def empresa_cadastro():
-
-    global dfCadastro
-    global dfCadastroAnom
     dados = request.json
     email = dados.get('email')
     senha = dados.get('senha')
 
     if senha is None or email is None:
-        return jsonify({'error' : 'Dados não fornecidos'})
+        return jsonify(False)
     
+
+    #Email
+    planilha_completa_email = client.open_by_key(os.getenv('ID_EMPRESA_CADASTRO'))
+    planilha_email = planilha_completa_email.get_worksheet(0)
+    dados_email = planilha_email.get_all_records()
+    df_email = pd.DataFrame(dados_email)
+    tamanho = len(df_email) + 2
+
+    #Email anom
+    planilha_completa_email_anom = client.open_by_key(os.getenv('ID_EMPRESA_CADASTRO_ANOM'))
+    planilha_email_anom = planilha_completa_email_anom.get_worksheet(0)
+
+    #Registro
     hash_senha = ph.hash(senha)
-    resp = 'Empre_Email_' + str(len(dfCadastro)+1).zfill(4)
+    resp = 'Empre_Email_' + str(tamanho).zfill(4)
 
-    nova_linha = {'email': email, 'senha': hash_senha}
-    dfCadastro = pd.concat([dfCadastro, pd.DataFrame([nova_linha])], ignore_index=True)
-    nova_linha_anom = {'email': resp, 'senha': hash_senha}
-    dfCadastroAnom = pd.concat([dfCadastroAnom, pd.DataFrame([nova_linha_anom])], ignore_index=True)
+    planilha_email.update_cell(row = tamanho, col = 1, value = str(email))
+    planilha_email.update_cell(row = tamanho, col = 2, value = str(hash_senha))
 
-    dfCadastro.to_csv(ARQUIVO_Empresa_Cadastro_CSV, sep=';', index=False)
-    dfCadastroAnom.to_csv(ARQUIVO_Empresa_Cadastro_ANOM_CSV, sep=';', index=False)
+    planilha_email_anom.update_cell(row = tamanho, col = 1, value = resp)
+    planilha_email_anom.update_cell(row = tamanho, col = 2, value = str(hash_senha))
 
-    return jsonify(resp + '  ;  ' + hash_senha)
+
+    return jsonify(hash_senha)
 
 @app.route('/empresa/login', methods=['POST'])
 def empresa_verificar():
-
     dados = request.json
     email = dados.get('email')
     senha = dados.get('senha')
 
     if senha is None or email is None:
-        return jsonify({'error' : 'Dados não fornecidos'})
+        return jsonify(False)
     
-    email_linha = None
 
-    with open(ARQUIVO_Empresa_Cadastro_CSV, 'r') as arquivo:
-        for indce, linha in enumerate(arquivo):
-            if indce == 0:
-                continue
-            if linha.split(';')[0] == email:
-                email_linha = indce + 1
-                break
+    #Email
+    planilha_completa_email = client.open_by_key(os.getenv('ID_EMPRESA_CADASTRO'))
+    planilha_email = planilha_completa_email.get_worksheet(0)
+    dados_email = planilha_email.get_all_records()
+    df_email = pd.DataFrame(dados_email)
 
-    if email_linha is None:
+
+    posicao = None
+
+    for indice, row in df_email.iterrows():
+        if row['email'] == str(email):
+            posicao = indice + 2
+            break
+
+    if posicao == None:
         return jsonify(False)
 
-    
-    with open(ARQUIVO_Empresa_Cadastro_CSV, 'r') as f:  # Abre o arquivo para leitura
-        for indice, linha in enumerate(f):
-            # enumerate retorna (0, primeira_linha), (1, segunda_linha), etc.
-            # Subtraímos 1 do numero_linha para comparar com o índice começando do 0.
-
-            if indice == 0:
-                continue
-
-            if indice == email_linha - 1:
-                senha_hash = linha.split(';')[1].strip()
-
-    if ph.verify(senha_hash, senha):
+    if ph.verify(planilha_email.cell(posicao, 2).value, str(senha)):
         return jsonify(True)
     else:
         return jsonify(False)
-    
 
-ARQUIVO_Empresa_Telefones_CSV = 'empresa_telefones.csv'
-ARQUIVO_Empresa_Telefones_ANOM_CSV = 'empresa_telefones_anom.csv'
 
-if os.path.exists(ARQUIVO_Empresa_Telefones_CSV) and os.path.getsize(ARQUIVO_Empresa_Telefones_CSV) > 0 and os.path.exists(ARQUIVO_Empresa_Telefones_ANOM_CSV) and os.path.getsize(ARQUIVO_Empresa_Telefones_ANOM_CSV) > 0:
-    dfEmpresaTelefones = pd.read_csv(ARQUIVO_Empresa_Telefones_CSV)
-    dfEmpresaTelefonesAnom = pd.read_csv(ARQUIVO_Empresa_Telefones_ANOM_CSV)
-else:
-    dfEmpresaTelefones = pd.DataFrame(columns=['telefone'])
-    dfEmpresaTelefonesAnom = pd.DataFrame(columns=['telefone'])
     
 @app.route('/empresa/telefone', methods=['POST'])
 def empresa_telefone():
-
-    global dfEmpresaTelefones
-    global dfEmpresaTelefonesAnom
     dados = request.json
     telefone = dados.get('telefone')
 
     if telefone is None:
-        return jsonify({'error' : 'Telefone não fornecido'})
+        return jsonify(False)
+    
+    #Telefone
+    planilha_completa_tel = client.open_by_key(os.getenv('ID_EMPRESA_TELEFONES'))
+    planilha_tel = planilha_completa_tel.get_worksheet(0)
+    dados_tel = planilha_tel.get_all_records()
+    df_telefone = pd.DataFrame(dados_tel)
+    tamanho = len(df_telefone) + 2
+
+    #Telefone Anom
+    planilha_completa_tel_anom = client.open_by_key(os.getenv('ID_EMPRESA_TELEFONES_ANOM'))
+    planilha_tel_anom = planilha_completa_tel_anom.get_worksheet(0)
     
 
-    resp = 'Empre_Tel_' + str(len(dfEmpresaTelefones)+1).zfill(4)
+    resp = 'Empre_Tel_' + str(tamanho).zfill(4)
 
-    dfEmpresaTelefones.loc[len(dfEmpresaTelefones)] = [telefone]
-    dfEmpresaTelefonesAnom.loc[len(dfEmpresaTelefonesAnom)] = [resp]
+    planilha_tel.update_cell(row = tamanho, col = 1, value = str(telefone))
+    planilha_tel_anom.update_cell(row = tamanho, col = 1, value = resp)
+
+    return jsonify(True)
 
 
-    dfEmpresaTelefones.to_csv(ARQUIVO_Empresa_Telefones_CSV, sep=';', index=False)
-    dfEmpresaTelefonesAnom.to_csv(ARQUIVO_Empresa_Telefones_ANOM_CSV, sep=';', index=False)
+#-----------------------------------Alterar---------------------------------
+
+
+@app.route('/empresa/alterar-cnpj', methods=['POST'])
+def empresa_alterar_cnpj():
+    dados = request.json
+    cnpjVelho = dados.get('cnpjVelho')
+    cnpjNovo = dados.get('cnpjNovo')
+
+    if cnpjVelho is None or cnpjNovo is None:
+        return jsonify(False)
+    
+    #CNPJ
+    planilha_completa_cnpj = client.open_by_key(os.getenv('ID_CNPJ')) 
+    planilha_cnpj = planilha_completa_cnpj.get_worksheet(0)
+    dados_cnpj = planilha_cnpj.get_all_records()
+    df_cnpj = pd.DataFrame(dados_cnpj)
+
+    
+    posicao = None
+
+    for indice, row in df_cnpj.iterrows:
+        if row['cnpj'] == str(cnpjVelho):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+
+    planilha_cnpj.update_cell(row = posicao, col = 1, value = str(cnpjNovo))
+
+    return jsonify(True)
+
+
+@app.route('/empresa/alterar-email', methods=['POST'])
+def empresa_alterar_email():
+    dados = request.json
+    emailVelho = dados.get('emailVelho')
+    emailNovo = dados.get('emailNovo')
+
+    if emailNovo is None or emailVelho is None:
+        return jsonify(False)
+    
+    #Email
+    planilha_completa_email = client.open_by_key(os.getenv('ID_EMPRESA_EMAIL'))
+    planilha_email = planilha_completa_email.get_worksheet(0)
+    dados_email = planilha_email.get_all_records()
+    df_email = pd.DataFrame(dados_email)
+    
+    posicao = None
+    
+    for indice, row in df_email.iterrows:
+        if row['email'] == str(emailVelho):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+    
+    planilha_email.update_cell(row = posicao, col = 1, value = str(emailNovo))
+    
+
+    return jsonify(True)
+
+@app.route('/empresa/alterar-senha', methods=['POST'])
+def empresa_alterar_senha():
+    dados = request.json
+    senhaVelha = dados.get('senhaVelha')
+    senhaNova = dados.get('senhaNova')
+
+    if senhaNova is None or senhaVelha is None:
+        return jsonify(False)
+    
+    #Senha
+    planilha_completa_senha = client.open_by_key(os.getenv('ID_EMPRESA_CADASTRO'))
+    planilha_senha = planilha_completa_senha.get_worksheet(0)
+    dados_senha = planilha_senha.get_all_records()
+    df_senha = pd.DataFrame(dados_senha) 
+
+
+    posicao = None
+
+    for indice, row in df_senha.iterrows():
+        if ph.verify(row['senha'], str(senhaVelha)):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+    
+    planilha_senha.update_cell(row = posicao, col = 2, value = ph.hash(senhaNova))
+
+    return jsonify(ph.hash(senhaNova))
+
+
+@app.route('/empresa/alterar-telefone', methods=['POST'])
+def empresa_alterar_telefone():
+    dados = request.json
+    telVelho = dados.get('telVelho')
+    telNovo = dados.get('telNovo')
+
+    if telNovo is None or telVelho is None:
+        return jsonify(False)
+    
+
+    #Telefone
+    planilha_completa_tel = client.open_by_key(os.getenv('ID_EMPRESA_TELEFONES'))
+    planilha_tel = planilha_completa_tel.get_worksheet(0)
+    dados_tel = planilha_tel.get_all_records()
+    df_tel = pd.DataFrame(dados_tel)
+
+    posicao = None
+
+    for indice, row in df_tel.iterrows():
+        if str(row['telefone']) == str(telVelho):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+    
+    planilha_tel.update_cell(row = posicao, col = 1, value = str(telNovo))
+    
+    return jsonify(True)
 
 
 
 # ----------- Funcionários ---------------
 
-ARQUIVO_Funcionario_Cadastro_CSV = 'funcionario_cadastro.csv'
-ARQUIVO_Funcionario_Cadastro_ANOM_CSV = 'funcionario_cadastro_anom.csv'
-
-if os.path.exists(ARQUIVO_Funcionario_Cadastro_CSV) and os.path.getsize(ARQUIVO_Funcionario_Cadastro_CSV) > 0 and os.path.exists(ARQUIVO_Funcionario_Cadastro_ANOM_CSV) and os.path.getsize(ARQUIVO_Funcionario_Cadastro_ANOM_CSV) > 0:
-    dfFuncionarioCadastro = pd.read_csv(ARQUIVO_Funcionario_Cadastro_CSV)
-    dfFuncionarioCadastroAnom = pd.read_csv(ARQUIVO_Funcionario_Cadastro_ANOM_CSV)
-else:
-    dfFuncionarioCadastro = pd.DataFrame(columns=['email', 'senha'])
-    dfFuncionarioCadastroAnom = pd.DataFrame(columns=['email', 'senha'])
-
 @app.route('/funcionario/cadastro', methods=['POST'])
 def funcionario_cadastro():
-
-    global dfFuncionarioCadastro
-    global dfEmpresaTelefonesAnom
     dados = request.json
     email = dados.get('email')
     senha = dados.get('senha')
 
     if senha is None or email is None:
-        return jsonify({'error' : 'Dados não fornecidos'})
+        return jsonify(False)
+    
+
+    #Cadastro
+    planilha_completa_cadastro = client.open_by_key(os.getenv('ID_FUNCIONARIO_CADASTRO'))
+    planilha_cadastro = planilha_completa_cadastro.get_worksheet(0)
+    dados_cadastro = planilha_cadastro.get_all_records()
+    df_cadastro = pd.DataFrame(dados_cadastro)
+    tamanho = len(df_cadastro) + 2
+
+    #Cadastro anom
+    planilha_completa_cadastro_anom = client.open_by_key(os.getenv('ID_FUNCIONARIO_CADASTRO_ANOM'))
+    planilha_cadastro_anom = planilha_completa_cadastro_anom.get_worksheet(0)
     
     hash_senha = ph.hash(senha)
-    resp = 'Funcio_Email_' + str(len(dfFuncionarioCadastro)+1).zfill(4)
+    resp = 'Funcio_Email_' + str(tamanho).zfill(4)
 
-    nova_linha = {'email': email, 'senha': hash_senha}
-    dfFuncionarioCadastro = pd.concat([dfFuncionarioCadastro, pd.DataFrame([nova_linha])], ignore_index=True)
-    nova_linha_anom = {'email': resp, 'senha': hash_senha}
-    dfFuncionarioCadastroAnom = pd.concat([dfFuncionarioCadastroAnom, pd.DataFrame([nova_linha_anom])], ignore_index=True)
+    planilha_cadastro.update_cell(row = tamanho, col = 1, value = str(email))
+    planilha_cadastro.update_cell(row = tamanho, col = 2, value = hash_senha)
 
-    dfFuncionarioCadastro.to_csv(ARQUIVO_Funcionario_Cadastro_CSV, sep=';', index=False)
-    dfFuncionarioCadastroAnom.to_csv(ARQUIVO_Funcionario_Cadastro_ANOM_CSV, sep=';', index=False)
+    planilha_cadastro_anom.update_cell(row = tamanho, col = 1, value = resp)
+    planilha_cadastro_anom.update_cell(row = tamanho, col = 2, value = hash_senha)
+    
 
     return jsonify(hash_senha)
 
@@ -199,174 +325,283 @@ def funcionario_verificar():
     senha = dados.get('senha')
 
     if senha is None or email is None:
-        return jsonify({'error' : 'Dados não fornecidos'})
-    
-    email_linha = None
-
-    with open(ARQUIVO_Funcionario_Cadastro_CSV, 'r') as arquivo:
-        for indice, linha in enumerate(arquivo):
-            if indice == 0:
-                continue
-            if linha.split(";")[0] == email:
-                email_linha = indice + 1
-                break
-
-    if email_linha is None:
         return jsonify(False)
-
     
-    with open(ARQUIVO_Funcionario_Cadastro_CSV, 'r') as f:  # Abre o arquivo para leitura
-        for indice, linha in enumerate(f):
-            # enumerate retorna (0, primeira_linha), (1, segunda_linha), etc.
-            # Subtraímos 1 do numero_linha para comparar com o índice começando do 0.
+    #cadastro
+    planilha_completa_cadasto = client.open_by_key(os.getenv('ID_FUNCIONARIO_CADASTRO'))
+    planilha_cadastro = planilha_completa_cadasto.get_worksheet(0)
+    dados_cadastro = planilha_cadastro.get_all_records()
+    df_cadastro = pd.DataFrame(dados_cadastro)
+    
+    posicao = None
 
-            if indice == 0:
-                continue
+    for indice, row in df_cadastro.iterrows():
+        if row['email'] == str(email):
+            posicao = indice + 2
+            break
 
-            if indice == email_linha - 1:
-                senha_hash = linha.split(';')[1].strip()
-
-    if ph.verify(senha_hash, senha):
+    if posicao is None:
+        return jsonify(False)
+    
+    if ph.verify(planilha_cadastro.cell(posicao, 2), str(senha)):
         return jsonify(True)
     else:
-        return jsonify(False)
+        return jsonify(False)   
     
 
-ARQUIVO_Funcionario_Telefones_CSV = 'funcionarios_telefones.csv'
-ARQUIVO_Funcionario_Telefones_ANOM_CSV = 'funcionarios_telefones_anom.csv'
 
-if os.path.exists(ARQUIVO_Funcionario_Telefones_CSV) and os.path.getsize(ARQUIVO_Funcionario_Telefones_CSV) > 0 and os.path.exists(ARQUIVO_Funcionario_Telefones_ANOM_CSV) and os.path.getsize(ARQUIVO_Funcionario_Telefones_ANOM_CSV) > 0 :
-    dfFuncionarioCadastro = pd.read_csv(ARQUIVO_Funcionario_Telefones_CSV)
-    dfFuncionarioCadastroAnom = pd.read_csv(ARQUIVO_Funcionario_Telefones_ANOM_CSV)
-else:
-    dfFuncionarioTelefones = pd.DataFrame(columns=['telefone'])
-    dfFuncionarioTelefonesAnom = pd.DataFrame(columns=['telefone'])
-    
 @app.route('/funcionario/telefone', methods=['POST'])
 def funcionario_telefone():
-
-    global dfFuncionarioTelefones
-    global dfFuncionarioTelefonesAnom
     dados = request.json
     telefone = dados.get('telefone')
 
     if telefone is None:
-        return jsonify({'error' : 'Telefone não fornecido'})
+        return jsonify(False)
 
-    dfFuncionarioTelefones.loc[len(dfFuncionarioTelefones)] = [telefone]
+    #telefone
+    planilha_completa_tel = client.open_by_key(os.getenv('ID_FUNCIONARIO_TELEFONES'))
+    planilha_tel = planilha_completa_tel.get_worksheet(0)
+    dados_tel = planilha_tel.get_all_records()
+    df_tel = pd.DataFrame(dados_tel)
+    tamanho = len(df_tel) + 2
 
-    resp = 'Funcio_Tel_' + str(len(dfFuncionarioTelefones)+1).zfill(4)
-    dfFuncionarioTelefones.loc[len(dfFuncionarioTelefones)] = [resp]
+    #telefone anom
+    planilha_completa_tel_anom = client.open_by_key(os.getenv('ID_FUNCIONARIO_TELEFONES_ANOM'))
+    planilha_tel_anom = planilha_completa_tel_anom.get_worksheet(0)
 
 
-    dfFuncionarioTelefones.to_csv(ARQUIVO_Funcionario_Telefones_CSV, sep=';', index=False)
-    dfFuncionarioTelefonesAnom.to_csv(ARQUIVO_Funcionario_Telefones_ANOM_CSV, sep=';', index=False)
+    resp = 'Funcio_Tel_' + str(tamanho).zfill(4)
+
+    planilha_tel.update_cell(row = tamanho, col = 1, value = str(telefone))
+    
+    planilha_tel_anom.update_cell(row = tamanho, col = 1, value = resp)
+
+    return jsonify(True)
 
 
+
+#-----------------------Alterar-----------------------
+
+@app.route('/funcionario/alterar-email', methods=['POST'])
+def funcionario_alterar_email():
+    dados = request.json
+    emailVelho = dados.get('emailVelho')
+    emailNovo = dados.get('emailNovo')
+
+    if emailNovo is None or emailVelho is None:
+        return jsonify(False)
+    
+    #Email
+    planilha_completa_email = client.open_by_key(os.getenv('ID_FUNCIONARIO_EMAIL'))
+    planilha_email = planilha_completa_email.get_worksheet(0)
+    dados_email = planilha_email.get_all_records()
+    df_email = pd.DataFrame(dados_email)
+    
+    posicao = None
+    
+    for indice, row in df_email.iterrows:
+        if row['email'] == str(emailVelho):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+    
+    planilha_email.update_cell(row = posicao, col = 1, value = str(emailNovo))
+
+    return jsonify(True)
+
+@app.route('/funcionario/alterar-senha', methods=['POST'])
+def funcionario_alterar_senha():
+    dados = request.json
+    senhaVelha = dados.get('senhaVelha')
+    senhaNova = dados.get('senhaNova')
+
+    if senhaNova is None or senhaVelha is None:
+        return jsonify(False)
+    
+    #Senha
+    planilha_completa_senha = client.open_by_key(os.getenv('ID_FUNCIONARIO_CADASTRO'))
+    planilha_senha = planilha_completa_senha.get_worksheet(0)
+    dados_senha = planilha_senha.get_all_records()
+    df_senha = pd.DataFrame(dados_senha) 
+
+
+    posicao = None
+
+    for indice, row in df_senha.iterrows():
+        if ph.verify(row['senha'], str(senhaVelha)):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+    
+    planilha_senha.update_cell(row = posicao, col = 2, value = ph.hash(senhaNova))
+
+    return jsonify(ph.hash(senhaNova))
+
+
+@app.route('/funcionario/telefone', methods=['POST'])
+def funcionario_alterar_telefone():
+    dados = request.json
+    telVelho = dados.get('telVelho')
+    telNovo = dados.get('telNovo')
+
+    if telNovo is None or telVelho is None:
+        return jsonify(False)
+    
+
+    #Telefone
+    planilha_completa_tel = client.open_by_key(os.getenv('ID_FUNCIONARIO_TELEFONES'))
+    planilha_tel = planilha_completa_tel.get_worksheet(0)
+    dados_tel = planilha_tel.get_all_records()
+    df_tel = pd.DataFrame(dados_tel)
+
+    posicao = None
+
+    for indice, row in df_tel.iterrows():
+        if str(row['telefone']) == str(telVelho):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+    
+    planilha_tel.update_cell(row = posicao, col = 1, value = str(telNovo))
+    
+    return jsonify(True)
 
 #------------------ Adiministrador ---------------------
 
 
-ARQUIVO_Admin_Cadastro_CSV = 'admin_login.csv'
-ARQUIVO_Admin_Cadastro_ANOM_CSV = 'admin_login_anom.csv'
-
-if os.path.exists(ARQUIVO_Admin_Cadastro_CSV) and os.path.getsize(ARQUIVO_Admin_Cadastro_CSV) > 0 and os.path.exists(ARQUIVO_Admin_Cadastro_ANOM_CSV) and os.path.getsize(ARQUIVO_Admin_Cadastro_ANOM_CSV) > 0:
-    dfAdminCadastro = pd.read_csv(ARQUIVO_Admin_Cadastro_CSV)
-    dfAdminCadastroAnom = pd.read_csv(ARQUIVO_Admin_Cadastro_ANOM_CSV)
-else:
-    dfAdminCadastro = pd.DataFrame(columns=['email', 'senha'])
-    dfAdminCadastroAnom = pd.DataFrame(columns=['email', 'senha'])
-
 @app.route('/admin/cadastro', methods=['POST'])
 def admin_cadastro():
-
-    global dfAdminCadastro
-    global dfAdminCadastroAnom
     dados = request.json
     email = dados.get('email')
     senha = dados.get('senha')
 
     if senha is None or email is None:
-        return jsonify({'error' : 'Dados não fornecidos'})
+        return jsonify(False)
+    
+    #cadastro
+    planilha_completa_cadastro = client.open_by_key(os.getenv('ID_ADIMIN_CADASTRO'))
+    planilha_cadastro = planilha_completa_cadastro.get_worksheet(0)
+    dados_cadastro = planilha_cadastro.get_all_records()
+    df_cadastro = pd.DataFrame(dados_cadastro)
+    tamanho = len(df_cadastro) + 2
+
+    #cadastro anom
+    planilha_completa_cadastro_anom = client.open_by_key(os.getenv('ID_ADIMIN_CADASTRO_ANOM'))
+    planilha_cadastro_anom = planilha_completa_cadastro_anom.get_worksheet(0)
     
     hash_senha = ph.hash(senha)
-    resp = 'Admin_Email_' + str(len(dfAdminCadastro)+1).zfill(4)
+    resp = 'Admin_Email_' + str(tamanho).zfill(4)
 
-    nova_linha = {'email': email, 'senha': hash_senha}
-    dfAdminCadastro = pd.concat([dfAdminCadastro, pd.DataFrame([nova_linha])], ignore_index=True)
-    nova_linhaAnom = {'email': resp, 'senha': hash_senha}
-    dfAdminCadastroAnom = pd.concat([dfAdminCadastroAnom, pd.DataFrame([nova_linhaAnom])], ignore_index=True)
 
-    dfAdminCadastro.to_csv(ARQUIVO_Admin_Cadastro_CSV, sep=';', index=False)
-    dfAdminCadastroAnom.to_csv(ARQUIVO_Admin_Cadastro_ANOM_CSV, sep=';', index=False)
+    planilha_cadastro.update_cell(row = tamanho, col = 1, value = str(email))
+    planilha_cadastro.update_cell(row = tamanho, col = 2, value= hash_senha)
+
+    planilha_cadastro_anom.update_cell(row = tamanho, col = 1, value = resp)
+    planilha_cadastro_anom.update_cell(row = tamanho, col = 1, value = hash_senha)
+
 
     return jsonify(hash_senha)
 
 @app.route('/admin/login', methods=['POST'])
 def admin_verificar():
-
     dados = request.json
     email = dados.get('email')
     senha = dados.get('senha')
 
     if senha is None or email is None:
-        return jsonify({'error' : 'Dados não fornecidos'})
+        return jsonify(False)
     
-    email_linha = None
+    #Email
+    planilha_completa_email = client.open_by_key(os.getenv('ID_ADMIN_CADASTRO'))
+    planilha_email = planilha_completa_email.get_worksheet(0)
+    dados_email = planilha_email.get_all_records()
+    df_email = pd.DataFrame(dados_email)
 
-    with open(ARQUIVO_Admin_Cadastro_CSV, 'r') as arquivo:
-        for indice, linha in enumerate(arquivo):
-            if indice == 0:
-                continue
-            if linha.split(";")[0] == email:
-                email_linha = indice + 1
-                break
 
-    if email_linha is None:
+    posicao = None
+
+    for indice, row in df_email.iterrows():
+        if row['email'] == str(email):
+            posicao = indice + 2
+            break
+
+    if posicao == None:
         return jsonify(False)
 
-    
-    with open(ARQUIVO_Admin_Cadastro_CSV, 'r') as f:  # Abre o arquivo para leitura
-        for indice, linha in enumerate(f):
-            # enumerate retorna (0, primeira_linha), (1, segunda_linha), etc.
-            # Subtraímos 1 do numero_linha para comparar com o índice começando do 0.
-
-            if indice == 0:
-                continue
-
-            if indice == email_linha - 1:
-                senha_hash = linha.split(';')[1].strip()
-
-    if ph.verify(senha_hash, senha):
+    if ph.verify(planilha_email.cell(posicao, 2).value, str(senha)):
         return jsonify(True)
     else:
         return jsonify(False)
     
-@app.route('/limpeza_de_tudo', methods=['POST'])
-def limpeza():
-    global dfEmpresa, dfCadastro, dfTelefones, dfFuncionarioCadastro, dfFuncionarioTelefones, dfAdminCadastro
 
-    dfEmpresa = dfEmpresa.iloc[0:0]   # mantém só as colunas
-    dfEmpresa.to_csv(ARQUIVO_CSV, index=False)
 
-    dfCadastro = dfCadastro.iloc[0:0]   # mantém só as colunas
-    dfCadastro.to_csv(ARQUIVO_Empresa_Cadastro_CSV, index=False)
+#--------------------------------Alterar-------------------------------------
 
-    dfTelefones = dfTelefones.iloc[0:0]   # mantém só as colunas
-    dfTelefones.to_csv(ARQUIVO_Empresa_Telefones_CSV, index=False)
+@app.route('/admin/alterar-email', methods=['POST'])
+def admin_alterar_email():
+    dados = request.json
+    emailVelho = dados.get('emailVelho')
+    emailNovo = dados.get('emailNovo')
+
+    if emailNovo is None or emailVelho is None:
+        return jsonify(False)
     
-
-    dfFuncionarioCadastro = dfFuncionarioCadastro.iloc[0:0]   # mantém só as colunas
-    dfFuncionarioCadastro.to_csv(ARQUIVO_Funcionario_Cadastro_CSV, index=False)
-
-    dfFuncionarioTelefones = dfFuncionarioTelefones.iloc[0:0]   # mantém só as colunas
-    dfFuncionarioTelefones.to_csv(ARQUIVO_Funcionario_Telefones_CSV, index=False)
-
-    dfAdminCadastro = dfAdminCadastro.iloc[0:0]   # mantém só as colunas
-    dfAdminCadastro.to_csv(ARQUIVO_Admin_Cadastro_CSV, index=False)
-
+    #Email
+    planilha_completa_email = client.open_by_key(os.getenv('ID_ADMIN_EMAIL'))
+    planilha_email = planilha_completa_email.get_worksheet(0)
+    dados_email = planilha_email.get_all_records()
+    df_email = pd.DataFrame(dados_email)
     
-    return jsonify('Todos os arquivos foram esvaziados')
+    posicao = None
+    
+    for indice, row in df_email.iterrows:
+        if row['email'] == str(emailVelho):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+    
+    planilha_email.update_cell(row = posicao, col = 1, value = str(emailNovo))
+
+    return jsonify(True)
+
+
+@app.route('/admin/alterar-senha', methods=['POST'])
+def admin_alterar_senha():
+    dados = request.json
+    senhaVelha = dados.get('senhaVelha')
+    senhaNova = dados.get('senhaNova')
+
+    if senhaNova is None or senhaVelha is None:
+        return jsonify(False)
+    
+    #Senha
+    planilha_completa_senha = client.open_by_key(os.getenv('ID_ADMIN_CADASTRO'))
+    planilha_senha = planilha_completa_senha.get_worksheet(0)
+    dados_senha = planilha_senha.get_all_records()
+    df_senha = pd.DataFrame(dados_senha) 
+
+
+    posicao = None
+
+    for indice, row in df_senha.iterrows():
+        if ph.verify(row['senha'], str(senhaVelha)):
+            posicao = indice + 2
+            break
+
+    if posicao is None:
+        return jsonify(False)
+    
+    planilha_senha.update_cell(row = posicao, col = 2, value = ph.hash(senhaNova))
+
+    return jsonify(ph.hash(senhaNova))
 
 
 if __name__ == '__main__':
