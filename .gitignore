@@ -1,0 +1,12 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+*credentials*.json
+*service_account*.json
+*.csv
+.DS_Store
+Thumbs.db
